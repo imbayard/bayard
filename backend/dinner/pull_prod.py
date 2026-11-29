@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import datetime
 import json
+import urllib.error
 import urllib.request
 
 from . import store
@@ -30,11 +31,22 @@ def _get(base: str, path: str):
         return json.load(response)
 
 
+def _ingredients(base: str) -> list[dict] | None:
+    """Prod's canonical list, or None from a prod that predates the ingredient-registry endpoint."""
+    try:
+        return _get(base, "/dinner/ingredient-registry")["ingredients"]
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
 def fetch(base: str) -> dict:
     plans = _get(base, "/dinner/plans")
     weeks = sorted({p["week_start"] for p in plans})
     return {
         "recipes": _get(base, "/dinner/recipes"),
+        "ingredients": _ingredients(base),
         "registry": _get(base, "/dinner/tag-registry"),
         "preferences": _get(base, "/dinner/preferences")["tag_ids"],
         "plans": [_get(base, f"/dinner/plans/{p['id']}") for p in plans],
@@ -49,10 +61,19 @@ async def load(data: dict) -> None:
         for table in ("recipes", "meal_plan_slots", "meal_plans", "shopping_item_state",
                       "preferred_tags", "tags", "tag_categories", "staples"):
             await db.execute(f"DELETE FROM {table}")
-        # create_table() just built (and seeded) the ingredients table, but the rows below are prod's
-        # recipe JSON with names in it. Drop it so the copy is in prod's pre-migration state and the
-        # next startup migrates it, the same as prod will.
-        await db.execute("DROP TABLE IF EXISTS ingredients")
+        # create_table() just built (and seeded) the ingredients table: replace it with prod's, ids
+        # kept, so recipe rows point at the same rows and section/type edits come along. A prod (or
+        # snapshot) from before the endpoint has none: drop the table, and the next startup
+        # re-migrates from the recipe names (edits made in prod are lost then).
+        if data.get("ingredients") is None:
+            await db.execute("DROP TABLE IF EXISTS ingredients")
+        else:
+            await db.execute("DELETE FROM ingredients")
+            await db.executemany(
+                "INSERT INTO ingredients (id, name, aliases, fdc_id, food_type, store_section) VALUES (?, ?, ?, ?, ?, ?)",
+                [(i["id"], i["name"], json.dumps(i["aliases"]), i["fdc_id"], i["food_type"], i["store_section"])
+                 for i in data["ingredients"]],
+            )
         await db.executemany(
             "INSERT INTO recipes (id, name, servings, ingredients, steps, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(r["id"], r["name"], r["servings"], json.dumps(r["ingredients"]), json.dumps(r["steps"]),
@@ -101,7 +122,9 @@ def main() -> None:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         store.DB_PATH.rename(store.DB_PATH.with_name(f"dinner.db.{stamp}.bak"))
     asyncio.run(load(data))
-    print(f"Pulled into {store.DB_PATH}: {len(data['recipes'])} recipes, {len(data['plans'])} plans, "
+    print(f"Pulled into {store.DB_PATH}: {len(data['recipes'])} recipes, "
+          f"{len(data['ingredients']) if data.get('ingredients') is not None else 'no (re-migrated)'} ingredients, "
+          f"{len(data['plans'])} plans, "
           f"{len(data['staples'])} staples, "
           f"{sum(1 for items in data['shopping'].values() for i in items if i['status'])} check-offs")
 

@@ -127,6 +127,51 @@ export function deleteCategory(id: number) {
   return send(`/categories/${id}`, 'DELETE')
 }
 
+// Canonical ingredients. Every write answers with the fresh registry.
+export interface RegistryIngredient {
+  id: number
+  name: string
+  aliases: string[]
+  fdc_id: number | null
+  food_type: string | null
+  store_section: string
+  recipe_count: number
+}
+
+export interface IngredientRegistry {
+  ingredients: RegistryIngredient[]
+  sections: string[] // store walk order
+  food_types: string[]
+}
+
+function sendIngredient(path: string, method: string, body?: unknown) {
+  return request<IngredientRegistry>(`/dinner/ingredient-registry${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+export function fetchIngredientRegistry() {
+  return request<IngredientRegistry>('/dinner/ingredient-registry')
+}
+
+// Omit a field to leave it unchanged; food_type null = no type. A rename keeps the old name as an alias.
+export function updateIngredient(
+  id: number,
+  patch: { name?: string; aliases?: string[]; store_section?: string; food_type?: string | null },
+) {
+  return sendIngredient(`/${id}`, 'PATCH', patch)
+}
+
+export function mergeIngredient(id: number, into: number) {
+  return sendIngredient(`/${id}/merge`, 'POST', { into })
+}
+
+export function deleteIngredient(id: number) {
+  return sendIngredient(`/${id}`, 'DELETE')
+}
+
 // Meal plan. Day 0 is the plan's Sunday: dinners are days 0-6, lunches days 1-7.
 export type Meal = 'lunch' | 'dinner'
 
@@ -218,14 +263,21 @@ export interface ShoppingItem {
   optional: boolean
   sources: { recipe: string; qty: string }[] // this line's share per recipe; empty for staples
   staple?: boolean // from the staples list: never scaled or merged with recipe lines
+  ingredient_id?: number | null // recipe lines' canonical ingredient
   status: ShoppingStatus
   store_section: string | null // canonical ingredient's aisle; null for staples
   food_type: string | null // FDC food category; null for staples and new own ingredients
 }
 
 export function fetchShoppingList(week: string) {
-  // `sections`: the store's walk order, which the By aisle view follows.
-  return request<{ plan_id: number | null; recipes: string[]; items: ShoppingItem[]; sections: string[] }>(
+  // `sections`: the store's walk order, which the By aisle view follows; `food_types`: choices for sorting Other lines.
+  return request<{
+    plan_id: number | null
+    recipes: string[]
+    items: ShoppingItem[]
+    sections: string[]
+    food_types: string[]
+  }>(
     `/dinner/shopping-list?week=${week}`,
   )
 }

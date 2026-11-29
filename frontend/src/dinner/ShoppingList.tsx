@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { labelStyle, ghostBtnStyle } from '../lib/styles'
-import { fetchShoppingList, setShoppingStatus, type ShoppingItem, type ShoppingStatus } from './lib/api'
+import { fetchShoppingList, setShoppingStatus, updateIngredient, type ShoppingItem, type ShoppingStatus } from './lib/api'
 import { addDays, dayLabel, isoDate } from './lib/week'
 import StaplesEditor from './StaplesEditor'
 
@@ -29,6 +29,17 @@ const boxStyle: CSSProperties = {
 
 const metaStyle: CSSProperties = { fontSize: 11, color: '#6b7280' }
 
+const sortStyle: CSSProperties = {
+  maxWidth: 120,
+  padding: '8px 4px',
+  border: '1px solid #e5e7eb',
+  borderRadius: 0,
+  background: '#fff',
+  fontSize: 12,
+  fontFamily: 'inherit',
+  color: '#6b7280',
+}
+
 type View = 'items' | 'recipes' | 'aisle' | 'type'
 const VIEWS: { view: View; label: string }[] = [
   { view: 'items', label: 'All items' },
@@ -53,12 +64,13 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
   const [items, setItems] = useState<ShoppingItem[]>([])
   const [recipes, setRecipes] = useState<string[]>([])
   const [sections, setSections] = useState<string[]>([])
+  const [foodTypes, setFoodTypes] = useState<string[]>([])
   const [view, setView] = useState<View>(savedView)
   const [planId, setPlanId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showRemoved, setShowRemoved] = useState(false)
-  const [reload, setReload] = useState(0) // bumped when staples change
+  const [reload, setReload] = useState(0) // bumped when staples change or an Other line gets sorted
 
   useEffect(() => {
     fetchShoppingList(weekStart)
@@ -66,6 +78,7 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
         setItems(list.items)
         setRecipes(list.recipes)
         setSections(list.sections)
+        setFoodTypes(list.food_types)
         setPlanId(list.plan_id)
       })
       .catch((e) => setError((e as Error).message))
@@ -86,6 +99,18 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
       await setShoppingStatus(weekStart, key, status)
     } catch (e) {
       setItems(before)
+      setError((e as Error).message)
+    }
+  }
+
+  // An Other line in By aisle / By type: pick its aisle or type here, where the gap shows. It saves
+  // to the ingredient (so every week and recipe follows) and the list reloads with the row moved.
+  const sortLine = async (item: ShoppingItem, value: string) => {
+    if (!item.ingredient_id || !value) return
+    try {
+      await updateIngredient(item.ingredient_id, view === 'aisle' ? { store_section: value } : { food_type: value })
+      setReload((n) => n + 1)
+    } catch (e) {
       setError((e as Error).message)
     }
   }
@@ -117,7 +142,7 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
       : [...present].filter((g) => g !== OTHER).sort().concat(present.has(OTHER) ? [OTHER] : [])
 
   // Under a recipe, a row shows that recipe's share; checking it checks the combined line everywhere.
-  const renderRow = (item: ShoppingItem, recipe?: string) => {
+  const renderRow = (item: ShoppingItem, recipe?: string, sortable = false) => {
     const checked = item.status === 'checked'
     const qty = recipe ? item.sources.find((s) => s.recipe === recipe)?.qty : item.qty
     const amount = [qty, item.unit].filter(Boolean).join(' ')
@@ -140,6 +165,14 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
             {meta && <span style={metaStyle}>{meta}</span>}
           </span>
         </button>
+        {sortable && item.ingredient_id && (
+          <select style={sortStyle} value="" onChange={(e) => sortLine(item, e.target.value)}>
+            <option value="" disabled>{view === 'aisle' ? 'aisle…' : 'type…'}</option>
+            {(view === 'aisle' ? sections.filter((s) => s !== OTHER) : foodTypes).map((o) => (
+              <option key={o} value={o}>{o}</option>
+            ))}
+          </select>
+        )}
         {!checked && (
           <button style={{ ...ghostBtnStyle, padding: '12px 4px' }} onClick={() => setStatus(item.key, 'removed')}>
             Remove
@@ -214,7 +247,7 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
               <span style={labelStyle}>
                 {group} · {left ? `${left} left` : 'done'}
               </span>
-              {mine.map((i) => renderRow(i))}
+              {mine.map((i) => renderRow(i, undefined, group === OTHER))}
             </div>
           )
         })}

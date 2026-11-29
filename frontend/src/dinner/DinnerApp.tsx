@@ -13,6 +13,7 @@ import {
 } from './lib/api'
 import MealPlanner from './MealPlanner'
 import TagEditor from './TagEditor'
+import IngredientEditor from './IngredientEditor'
 import ShoppingList from './ShoppingList'
 import { upcomingSunday } from './lib/week'
 
@@ -54,7 +55,7 @@ export default function DinnerApp({ onExitToHome }: { onExitToHome: () => void }
   const [saving, setSaving] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [formOpen, setFormOpen] = useState(false)
-  const [tagsOpen, setTagsOpen] = useState(false)
+  const [manage, setManage] = useState<'tags' | 'ingredients' | null>(null)
   const [listWeek, setListWeek] = useState(upcomingSunday)
   const [view, setView] = useState<'recipes' | 'plan' | 'list'>('recipes')
 
@@ -177,13 +178,29 @@ export default function DinnerApp({ onExitToHome }: { onExitToHome: () => void }
       <>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span style={labelStyle}>{tagsOpen ? 'Tags' : 'Recipe box'}</span>
-        <button style={ghostBtnStyle} onClick={() => setTagsOpen((v) => !v)}>
-          {tagsOpen ? 'Back to recipes' : 'Manage tags'}
-        </button>
+        <span style={labelStyle}>{manage === 'tags' ? 'Tags' : manage === 'ingredients' ? 'Ingredients' : 'Recipe box'}</span>
+        <div style={{ display: 'flex', gap: 16 }}>
+          {manage ? (
+            <button style={ghostBtnStyle} onClick={() => setManage(null)}>Back to recipes</button>
+          ) : (
+            <>
+              <button style={ghostBtnStyle} onClick={() => setManage('tags')}>Manage tags</button>
+              <button style={ghostBtnStyle} onClick={() => setManage('ingredients')}>Manage ingredients</button>
+            </>
+          )}
+        </div>
       </div>
 
-      {tagsOpen && (
+      {manage === 'ingredients' && (
+        <IngredientEditor
+          onChanged={() => {
+            load() // renames and merges change what recipes show
+            suggestIngredients('').then(setIngredientNames).catch(() => {})
+          }}
+        />
+      )}
+
+      {manage === 'tags' && (
         <TagEditor
           onChanged={() => {
             load() // renames/deletes rewrite recipe tags
@@ -192,7 +209,7 @@ export default function DinnerApp({ onExitToHome }: { onExitToHome: () => void }
         />
       )}
 
-      {!tagsOpen && (
+      {!manage && (
       <>
       <div>
       <button

@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from . import ingredients, routes, store
+from fastapi.testclient import TestClient
+
 from .test_tags import TempDB, run
 
 
@@ -141,6 +143,94 @@ class Writes(TempDB):
         self.assertEqual(listed["sections"], ingredients.STORE_SECTIONS)
         lines = {i["name"]: (i["store_section"], i["food_type"]) for i in listed["items"]}
         self.assertEqual(lines, {"flour tortilla": ("Bakery", "Baked Products"), "yuzu kosho": ("Other", None)})
+
+
+class Registry(TempDB):
+    """Ingredient editor writes: rename, aliases, section/type, merge, delete."""
+
+    WEEK = "2026-11-22"
+
+    def ing(self, name: str) -> dict:
+        return next(i for i in run(store.get_ingredient_registry())["ingredients"] if i["name"] == name)
+
+    def assertStatus(self, status, coro):
+        with self.assertRaises(store.RegistryError) as cm:
+            run(coro)
+        self.assertEqual(cm.exception.status, status)
+
+    def stored_names(self, recipe_id: int) -> list[str]:
+        async def read():
+            async with store.get_db() as db:
+                row = await (await db.execute("SELECT ingredients FROM recipes WHERE id = ?", (recipe_id,))).fetchone()
+                return [i["name"] for i in json.loads(row["ingredients"])]
+        return run(read())
+
+    def test_rename_follows_recipes_and_check_offs(self):
+        recipe_id = run(store.create_recipe("Bowl", 2, [old_ing("yuzu kosho", "1", "tsp")], [], []))
+        run(store.set_shopping_state(self.WEEK, "yuzu kosho|tsp", "checked"))
+        run(store.update_ingredient(self.ing("yuzu kosho")["id"], name="Yuzu  Paste"))
+        self.assertEqual(run(store.get_recipe(recipe_id))["ingredients"][0]["name"], "yuzu paste")
+        self.assertEqual(self.stored_names(recipe_id), ["yuzu paste"])  # rollback fallback kept current
+        self.assertEqual(run(store.get_shopping_state(self.WEEK)), {"yuzu paste|tsp": "checked"})
+        self.assertEqual(self.ing("yuzu paste")["aliases"], ["yuzu kosho"])  # old name still resolves
+        run(store.create_recipe("Soup", 2, [old_ing("yuzu kosho")], [], []))
+        self.assertEqual(self.ing("yuzu paste")["recipe_count"], 2)
+
+    def test_names_and_aliases_owned_elsewhere_are_refused(self):
+        rice = self.ing("jasmine rice")["id"]
+        self.assertStatus(409, store.update_ingredient(rice, name="Turmeric"))
+        self.assertStatus(409, store.update_ingredient(rice, aliases=["rice", "tumeric"]))  # turmeric's alias
+        self.assertStatus(422, store.update_ingredient(rice, name="  "))
+        self.assertStatus(404, store.update_ingredient(99999, name="x"))
+
+    def test_section_and_type(self):
+        run(store.create_recipe("Bowl", 2, [old_ing("yuzu kosho")], [], []))
+        yid = self.ing("yuzu kosho")["id"]
+        run(store.update_ingredient(yid, store_section="Sauces & Condiments", food_type="Spices and Herbs", set_type=True))
+        self.assertEqual((self.ing("yuzu kosho")["store_section"], self.ing("yuzu kosho")["food_type"]),
+                         ("Sauces & Condiments", "Spices and Herbs"))
+        run(store.update_ingredient(yid, food_type=None, set_type=True))
+        self.assertIsNone(self.ing("yuzu kosho")["food_type"])
+        self.assertStatus(422, store.update_ingredient(yid, store_section="Aisle 9"))
+        self.assertStatus(422, store.update_ingredient(yid, food_type="Stuff", set_type=True))
+
+    def test_merge(self):
+        a = run(store.create_recipe("Bowl", 2, [old_ing("chicken thighs", "1", "lb"), old_ing("rice")], [], []))
+        b = run(store.create_recipe("Wrap", 2, [old_ing("chicken thighs", "1", "lb"), old_ing("chicken breast", "1", "lb")], [], []))
+        run(store.set_shopping_state(self.WEEK, "chicken thighs|lb", "checked"))
+        run(store.set_shopping_state(self.WEEK, "chicken breast|lb", "removed"))
+        src, dst = self.ing("chicken thighs")["id"], self.ing("chicken breast")
+        run(store.merge_ingredient(src, dst["id"]))
+        self.assertEqual([i["name"] for i in run(store.get_recipe(a))["ingredients"]], ["chicken breast", "jasmine rice"])
+        self.assertEqual(self.stored_names(b), ["chicken breast", "chicken breast"])  # both rows kept
+        self.assertEqual(run(store.get_shopping_state(self.WEEK)), {"chicken breast|lb": "checked"})  # checked wins
+        merged = self.ing("chicken breast")
+        self.assertEqual(merged["aliases"], [*dst["aliases"], "chicken thighs"])
+        self.assertEqual((merged["store_section"], merged["fdc_id"]), (dst["store_section"], dst["fdc_id"]))
+        self.assertFalse(any(i["id"] == src for i in run(store.get_ingredients())))
+        self.assertStatus(422, store.merge_ingredient(dst["id"], dst["id"]))
+
+    def test_delete_only_unused(self):
+        run(store.create_recipe("Bowl", 2, [old_ing("yuzu kosho")], [], []))
+        self.assertStatus(409, store.delete_ingredient(self.ing("yuzu kosho")["id"]))
+        run(store.delete_ingredient(self.ing("avocado")["id"]))
+        self.assertFalse(any(i["name"] == "avocado" for i in run(store.get_ingredients())))
+
+    def test_routes_answer_with_the_registry(self):
+        client = TestClient(_app())
+        yid = client.get("/dinner/ingredient-registry").json()["ingredients"][0]["id"]
+        res = client.patch(f"/dinner/ingredient-registry/{yid}", json={"store_section": "Frozen"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(next(i for i in res.json()["ingredients"] if i["id"] == yid)["store_section"], "Frozen")
+        self.assertEqual(client.patch(f"/dinner/ingredient-registry/{yid}", json={"store_section": "x"}).status_code, 422)
+        self.assertIn("food_types", res.json())
+
+
+def _app():
+    from fastapi import FastAPI
+    app = FastAPI()
+    app.include_router(routes.router)
+    return app
 
 
 class Seed(unittest.TestCase):

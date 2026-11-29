@@ -83,7 +83,7 @@ class Seed(TempDB):
 
 class Protected(TempDB):
     def assertStatus(self, status, coro):
-        with self.assertRaises(store.TagError) as cm:
+        with self.assertRaises(store.RegistryError) as cm:
             run(coro)
         self.assertEqual(cm.exception.status, status)
 

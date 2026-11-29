@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import planner, shopping, store
-from .ingredients import STORE_SECTIONS
+from .ingredients import FOOD_TYPES, STORE_SECTIONS
 from .tags import normalize_tags
 
 router = APIRouter(prefix="/dinner")
@@ -81,6 +81,18 @@ class TagPatch(BaseModel):
 
 class CategoryIn(BaseModel):
     name: str
+
+
+class IngredientPatch(BaseModel):
+    """Omitted = unchanged. `food_type` null = no type."""
+    name: str | None = None
+    aliases: list[str] | None = None
+    store_section: str | None = None
+    food_type: str | None = None
+
+
+class MergeIn(BaseModel):
+    into: int
 
 
 class ShoppingStateIn(BaseModel):
@@ -168,13 +180,13 @@ async def suggest_tags(q: str = ""):
     return await store.suggest_tags(q)
 
 
-async def _registry(write, *args):
+async def _registry(write, *args, read=store.get_registry):
     """Run a registry write, map rule violations to HTTP errors, answer with the fresh registry."""
     try:
         await write(*args)
-    except store.TagError as e:
+    except store.RegistryError as e:
         raise HTTPException(e.status, str(e))
-    return await store.get_registry()
+    return await read()
 
 
 @router.get("/tag-registry")
@@ -213,6 +225,32 @@ async def rename_category(category_id: int, body: CategoryIn):
 async def delete_category(category_id: int):
     """Its tags stay, uncategorized."""
     return await _registry(store.delete_category, category_id)
+
+
+@router.get("/ingredient-registry")
+async def ingredient_registry():
+    """The whole canonical list with recipe counts (the editor, and pull_prod's copy)."""
+    return await store.get_ingredient_registry()
+
+
+@router.patch("/ingredient-registry/{ingredient_id}")
+async def update_ingredient(ingredient_id: int, body: IngredientPatch):
+    """A rename keeps the old name as an alias and moves check-offs; recipes follow by id."""
+    return await _registry(
+        store.update_ingredient, ingredient_id, body.name, body.aliases, body.store_section, body.food_type,
+        "food_type" in body.model_fields_set, read=store.get_ingredient_registry,
+    )
+
+
+@router.post("/ingredient-registry/{ingredient_id}/merge")
+async def merge_ingredient(ingredient_id: int, body: MergeIn):
+    return await _registry(store.merge_ingredient, ingredient_id, body.into, read=store.get_ingredient_registry)
+
+
+@router.delete("/ingredient-registry/{ingredient_id}")
+async def delete_ingredient(ingredient_id: int):
+    """Unused ingredients only (409 otherwise)."""
+    return await _registry(store.delete_ingredient, ingredient_id, read=store.get_ingredient_registry)
 
 
 # Plan drafts live client-side; these endpoints are stateless — draft in, new draft out.
@@ -295,13 +333,13 @@ async def get_plan(plan_id: int):
 async def shopping_list(week: datetime.date):
     """The week's latest saved plan, dumped into a list, staples appended, with check-off state merged in.
     Recipe lines carry their ingredient's store section and food type; `sections` is the store's
-    walk order for the "By aisle" view.
+    walk order for the "By aisle" view; `food_types` the choices for sorting an Other line.
 
     No saved plan → no list at all, staples included: the list is rebuilt from the plan.
     """
     plans = await store.get_plans(week.isoformat())
     if not plans:
-        return {"plan_id": None, "recipes": [], "items": [], "sections": STORE_SECTIONS}
+        return {"plan_id": None, "recipes": [], "items": [], "sections": STORE_SECTIONS, "food_types": FOOD_TYPES}
     plan = await store.get_plan(plans[0]["id"])
     state = await store.get_shopping_state(week.isoformat())
     built = shopping.build(plan["slots"], await store.get_recipes())
@@ -319,6 +357,7 @@ async def shopping_list(week: datetime.date):
             for i in items
         ],
         "sections": STORE_SECTIONS,
+        "food_types": FOOD_TYPES,
     }
 
 

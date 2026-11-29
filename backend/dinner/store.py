@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import aiosqlite
 
-from .ingredients import OTHER_SECTION, ingredient_key, load_seed, lookup, rekey_state
+from .ingredients import FOOD_TYPES, OTHER_SECTION, STORE_SECTIONS, ingredient_key, load_seed, lookup, rekey_state
 from .tags import (
     DINNER_TAG,
     LUNCH_TAG,
@@ -23,7 +23,7 @@ DB_PATH = DATA_DIR / "dinner.db"
 log = logging.getLogger(__name__)
 
 
-class TagError(Exception):
+class RegistryError(Exception):
     """Registry rule broken; `status` is the HTTP code the route should answer with."""
 
     def __init__(self, status: int, message: str):
@@ -187,12 +187,7 @@ async def _migrate_ingredients() -> None:
                 rows.append({"qty": ing.get("qty", ""), "unit": ing.get("unit", ""), "name": names[ingredient_id],
                              "ingredient_id": ingredient_id, "optional": ing.get("optional", False)})
             await db.execute("UPDATE recipes SET ingredients = ? WHERE id = ?", (json.dumps(rows), row["id"]))
-        state = await (await db.execute("SELECT week_start, item_key, status FROM shopping_item_state")).fetchall()
-        await db.execute("DELETE FROM shopping_item_state")
-        await db.executemany(
-            "INSERT INTO shopping_item_state (week_start, item_key, status) VALUES (?, ?, ?)",
-            rekey_state([tuple(r) for r in state], rename),
-        )
+        await _rekey_state(db, rename)
         await db.commit()
     if has_recipes:
         log.warning("ingredients migration done: %d recipe names mapped, %d added as our own", len(rename), created)
@@ -230,10 +225,120 @@ async def _resolve(db: aiosqlite.Connection, ingredients: list[dict]) -> str:
     return json.dumps(rows)
 
 
+async def _rekey_state(db: aiosqlite.Connection, rename: dict[str, str]) -> None:
+    """Move shopping check-offs (every week) from old name keys to new names; see rekey_state."""
+    state = await (await db.execute("SELECT week_start, item_key, status FROM shopping_item_state")).fetchall()
+    await db.execute("DELETE FROM shopping_item_state")
+    await db.executemany(
+        "INSERT INTO shopping_item_state (week_start, item_key, status) VALUES (?, ?, ?)",
+        rekey_state([tuple(r) for r in state], rename),
+    )
+
+
 async def get_ingredients() -> list[dict]:
     async with get_db() as db:
         cursor = await db.execute("SELECT * FROM ingredients ORDER BY name")
         return [dict(row) | {"aliases": json.loads(row["aliases"])} for row in await cursor.fetchall()]
+
+
+# --- Ingredient registry ------------------------------------------------------------------------
+# Edits to the canonical list. A rename or merge rewrites the recipe rows' stored fallback name
+# (so a rollback still reads them) and moves shopping check-offs to the new `name|unit` keys.
+
+
+async def get_ingredient_registry() -> dict:
+    """Every ingredient with `recipe_count`, plus the section and type vocabularies."""
+    counts: dict[int, int] = {}
+    async with get_db() as db:
+        for row in await (await db.execute("SELECT ingredients FROM recipes")).fetchall():
+            for i in {i.get("ingredient_id") for i in json.loads(row["ingredients"])}:
+                counts[i] = counts.get(i, 0) + 1
+    return {
+        "ingredients": [i | {"recipe_count": counts.get(i["id"], 0)} for i in await get_ingredients()],
+        "sections": STORE_SECTIONS,
+        "food_types": FOOD_TYPES,
+    }
+
+
+async def _fetch_ingredient(db: aiosqlite.Connection, ingredient_id: int) -> dict:
+    row = await (await db.execute("SELECT * FROM ingredients WHERE id = ?", (ingredient_id,))).fetchone()
+    if row is None:
+        raise RegistryError(404, "Ingredient not found.")
+    return dict(row) | {"aliases": json.loads(row["aliases"])}
+
+
+async def _repoint_recipes(db: aiosqlite.Connection, old_id: int, new_id: int, name: str) -> None:
+    """Recipe rows on `old_id` → `new_id`, stored name refreshed. Same id = a rename."""
+    for row in await (await db.execute("SELECT id, ingredients FROM recipes")).fetchall():
+        rows = json.loads(row["ingredients"])
+        if any(i.get("ingredient_id") == old_id for i in rows):
+            rows = [i | {"ingredient_id": new_id, "name": name} if i.get("ingredient_id") == old_id else i for i in rows]
+            await db.execute("UPDATE recipes SET ingredients = ? WHERE id = ?", (json.dumps(rows), row["id"]))
+
+
+async def update_ingredient(ingredient_id: int, name: str | None = None, aliases: list[str] | None = None,
+                            store_section: str | None = None, food_type: str | None = None,
+                            set_type: bool = False) -> None:
+    """Change any of name, aliases, section, type (`set_type`; None = no type). A rename keeps
+    the old name as an alias. A name or alias that's another ingredient's is refused: merge instead."""
+    async with get_db() as db:
+        ing = await _fetch_ingredient(db, ingredient_id)
+        if store_section is not None and store_section not in STORE_SECTIONS:
+            raise RegistryError(422, f"“{store_section}” isn't a store section.")
+        if set_type and food_type is not None and food_type not in FOOD_TYPES:
+            raise RegistryError(422, f"“{food_type}” isn't a food type.")
+        new_name = ing["name"] if name is None else ingredient_key(name)
+        if not new_name:
+            raise RegistryError(422, "Name is required.")
+        new_aliases = ing["aliases"] if aliases is None else [ingredient_key(a) for a in aliases]
+        if new_name != ing["name"]:
+            new_aliases = [*new_aliases, ing["name"]]
+        new_aliases = [a for a in dict.fromkeys(new_aliases) if a and a != new_name]
+
+        others = await (await db.execute("SELECT id, name, aliases FROM ingredients WHERE id != ?",
+                                         (ingredient_id,))).fetchall()
+        taken = lookup([dict(r) for r in others])
+        other_names = {r["id"]: r["name"] for r in others}
+        for n in [new_name, *new_aliases]:
+            if n in taken:
+                raise RegistryError(409, f"“{n}” is already {other_names[taken[n]]}. Merge instead.")
+
+        await db.execute(
+            "UPDATE ingredients SET name = ?, aliases = ?, store_section = ?, food_type = ? WHERE id = ?",
+            (new_name, json.dumps(new_aliases), store_section or ing["store_section"],
+             food_type if set_type else ing["food_type"], ingredient_id),
+        )
+        if new_name != ing["name"]:
+            await _repoint_recipes(db, ingredient_id, ingredient_id, new_name)
+            await _rekey_state(db, {ing["name"]: new_name})
+        await db.commit()
+
+
+async def merge_ingredient(ingredient_id: int, into_id: int) -> None:
+    """Fold one ingredient into another: recipes and check-offs move over, its name and aliases
+    become the target's aliases, and it's deleted. The target keeps its section, type and FDC id."""
+    if ingredient_id == into_id:
+        raise RegistryError(422, "Can't merge an ingredient into itself.")
+    async with get_db() as db:
+        src = await _fetch_ingredient(db, ingredient_id)
+        dst = await _fetch_ingredient(db, into_id)
+        aliases = [a for a in dict.fromkeys([*dst["aliases"], src["name"], *src["aliases"]]) if a != dst["name"]]
+        await db.execute("DELETE FROM ingredients WHERE id = ?", (ingredient_id,))
+        await db.execute("UPDATE ingredients SET aliases = ? WHERE id = ?", (json.dumps(aliases), into_id))
+        await _repoint_recipes(db, ingredient_id, into_id, dst["name"])
+        await _rekey_state(db, {src["name"]: dst["name"]})
+        await db.commit()
+
+
+async def delete_ingredient(ingredient_id: int) -> None:
+    """Only an ingredient no recipe uses; one in use has to be merged instead."""
+    async with get_db() as db:
+        ing = await _fetch_ingredient(db, ingredient_id)
+        for row in await (await db.execute("SELECT ingredients FROM recipes")).fetchall():
+            if any(i.get("ingredient_id") == ingredient_id for i in json.loads(row["ingredients"])):
+                raise RegistryError(409, f"“{ing['name']}” is used in recipes. Merge it instead.")
+        await db.execute("DELETE FROM ingredients WHERE id = ?", (ingredient_id,))
+        await db.commit()
 
 
 async def _category_id(db: aiosqlite.Connection, name: str) -> int:
@@ -416,18 +521,18 @@ async def _rewrite_recipe_tags(db: aiosqlite.Connection, old: str, new: str | No
 async def _fetch(db: aiosqlite.Connection, table: str, row_id: int) -> aiosqlite.Row:
     row = await (await db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,))).fetchone()
     if row is None:
-        raise TagError(404, "Tag not found." if table == "tags" else "Category not found.")
+        raise RegistryError(404, "Tag not found." if table == "tags" else "Category not found.")
     return row
 
 
 async def _check_free(db: aiosqlite.Connection, table: str, name: str, row_id: int | None = None) -> str:
-    """Cleaned name, or TagError if empty or another row already has it (case-insensitive)."""
+    """Cleaned name, or RegistryError if empty or another row already has it (case-insensitive)."""
     name = clean_name(name)
     if not name:
-        raise TagError(422, "Name is required.")
+        raise RegistryError(422, "Name is required.")
     row = await (await db.execute(f"SELECT id FROM {table} WHERE name = ?", (name,))).fetchone()
     if row is not None and row["id"] != row_id:
-        raise TagError(409, f"“{name}” already exists.")
+        raise RegistryError(409, f"“{name}” already exists.")
     return name
 
 
@@ -458,7 +563,7 @@ async def update_tag(tag_id: int, name: str | None = None, category_id: int | No
     async with get_db() as db:
         tag = await _fetch(db, "tags", tag_id)
         if _protected_tag(tag["name"]):
-            raise TagError(400, f"“{tag['name']}” is a built-in tag and can't be changed.")
+            raise RegistryError(400, f"“{tag['name']}” is a built-in tag and can't be changed.")
         if set_category:
             if category_id is not None:
                 await _fetch(db, "tag_categories", category_id)
@@ -476,7 +581,7 @@ async def delete_tag(tag_id: int) -> int:
     async with get_db() as db:
         tag = await _fetch(db, "tags", tag_id)
         if _protected_tag(tag["name"]):
-            raise TagError(400, f"“{tag['name']}” is a built-in tag and can't be deleted.")
+            raise RegistryError(400, f"“{tag['name']}” is a built-in tag and can't be deleted.")
         await db.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
         await db.execute("DELETE FROM preferred_tags WHERE tag_id = ?", (tag_id,))
         touched = await _rewrite_recipe_tags(db, tag["name"], None)
@@ -496,7 +601,7 @@ async def rename_category(category_id: int, name: str) -> None:
     async with get_db() as db:
         category = await _fetch(db, "tag_categories", category_id)
         if _protected_category(category["name"]):
-            raise TagError(400, f"“{category['name']}” is a built-in category and can't be renamed.")
+            raise RegistryError(400, f"“{category['name']}” is a built-in category and can't be renamed.")
         name = await _check_free(db, "tag_categories", name, category_id)
         await db.execute("UPDATE tag_categories SET name = ? WHERE id = ?", (name, category_id))
         await db.commit()
@@ -507,7 +612,7 @@ async def delete_category(category_id: int) -> None:
     async with get_db() as db:
         category = await _fetch(db, "tag_categories", category_id)
         if _protected_category(category["name"]):
-            raise TagError(400, f"“{category['name']}” is a built-in category and can't be deleted.")
+            raise RegistryError(400, f"“{category['name']}” is a built-in category and can't be deleted.")
         await db.execute("UPDATE tags SET category_id = NULL WHERE category_id = ?", (category_id,))
         await db.execute("DELETE FROM tag_categories WHERE id = ?", (category_id,))
         await db.commit()
