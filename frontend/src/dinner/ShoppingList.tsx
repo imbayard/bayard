@@ -29,12 +29,20 @@ const boxStyle: CSSProperties = {
 
 const metaStyle: CSSProperties = { fontSize: 11, color: '#6b7280' }
 
-type View = 'items' | 'recipes'
+type View = 'items' | 'recipes' | 'aisle' | 'type'
+const VIEWS: { view: View; label: string }[] = [
+  { view: 'items', label: 'All items' },
+  { view: 'recipes', label: 'By recipe' },
+  { view: 'aisle', label: 'By aisle' },
+  { view: 'type', label: 'By type' },
+]
 const VIEW_KEY = 'dinner.shoppingView'
+const OTHER = 'Other'
 
 function savedView(): View {
   try {
-    return localStorage.getItem(VIEW_KEY) === 'recipes' ? 'recipes' : 'items'
+    const saved = localStorage.getItem(VIEW_KEY)
+    return VIEWS.find((v) => v.view === saved)?.view ?? 'items'
   } catch {
     return 'items'
   }
@@ -44,6 +52,7 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
   const [weekStart, setWeekStart] = useState(initialWeek)
   const [items, setItems] = useState<ShoppingItem[]>([])
   const [recipes, setRecipes] = useState<string[]>([])
+  const [sections, setSections] = useState<string[]>([])
   const [view, setView] = useState<View>(savedView)
   const [planId, setPlanId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
@@ -56,6 +65,7 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
       .then((list) => {
         setItems(list.items)
         setRecipes(list.recipes)
+        setSections(list.sections)
         setPlanId(list.plan_id)
       })
       .catch((e) => setError((e as Error).message))
@@ -95,6 +105,16 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
   // Staples arrive after the recipe lines and keep their own section in both views.
   const staples = items.filter((i) => i.staple && i.status !== 'removed')
   const staplesToBuy = toBuy.filter((i) => i.staple)
+
+  // By aisle / By type: recipe lines grouped like By recipe (checked rows stay in place). Aisles
+  // follow the store's walk order; types are alphabetical. Unsorted lines fall under Other, last.
+  const groupOf = (i: ShoppingItem) => (view === 'aisle' ? i.store_section : i.food_type) ?? OTHER
+  const grouped = items.filter((i) => !i.staple && i.status !== 'removed')
+  const present = new Set(grouped.map(groupOf))
+  const groups =
+    view === 'aisle'
+      ? sections.filter((s) => present.has(s))
+      : [...present].filter((g) => g !== OTHER).sort().concat(present.has(OTHER) ? [OTHER] : [])
 
   // Under a recipe, a row shows that recipe's share; checking it checks the combined line everywhere.
   const renderRow = (item: ShoppingItem, recipe?: string) => {
@@ -142,9 +162,9 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
       </div>
 
       <div style={{ display: 'flex', gap: 16 }}>
-        {(['items', 'recipes'] as const).map((v) => (
+        {VIEWS.map(({ view: v, label }) => (
           <button key={v} style={{ ...ghostBtnStyle, color: view === v ? '#111827' : '#9ca3af' }} onClick={() => chooseView(v)}>
-            {v === 'items' ? 'All items' : 'By recipe'}
+            {label}
           </button>
         ))}
       </div>
@@ -185,7 +205,20 @@ export default function ShoppingList({ initialWeek }: { initialWeek: string }) {
             </div>
           )
         })}
-      {view === 'recipes' && staples.length > 0 && (
+      {(view === 'aisle' || view === 'type') &&
+        groups.map((group) => {
+          const mine = grouped.filter((i) => groupOf(i) === group)
+          const left = mine.filter((i) => i.status === null).length
+          return (
+            <div key={group}>
+              <span style={labelStyle}>
+                {group} · {left ? `${left} left` : 'done'}
+              </span>
+              {mine.map((i) => renderRow(i))}
+            </div>
+          )
+        })}
+      {view !== 'items' && staples.length > 0 && (
         <div>
           <span style={labelStyle}>
             Staples · {staplesToBuy.length ? `${staplesToBuy.length} left` : 'done'}

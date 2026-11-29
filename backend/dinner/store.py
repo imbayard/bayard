@@ -1,10 +1,13 @@
 import json
+import logging
+import sqlite3
 
 from backend.config import DATA_DIR
 from contextlib import asynccontextmanager
 
 import aiosqlite
 
+from .ingredients import OTHER_SECTION, ingredient_key, load_seed, lookup, rekey_state
 from .tags import (
     DINNER_TAG,
     LUNCH_TAG,
@@ -17,6 +20,7 @@ from .tags import (
 )
 
 DB_PATH = DATA_DIR / "dinner.db"
+log = logging.getLogger(__name__)
 
 
 class TagError(Exception):
@@ -120,6 +124,116 @@ async def create_table() -> None:
             )"""
         )
         await db.commit()
+    await _migrate_ingredients()
+
+
+# --- Canonical ingredients ----------------------------------------------------------------------
+# Recipes store ingredient rows as {qty, unit, name, ingredient_id, optional}. Writes resolve the
+# typed name (or an alias) to an id, creating our own ingredient when it's new; reads take the name
+# from the id. The stored `name` is the canonical name at save time, kept only so the code from
+# before this migration can still read the data (a rollback is a plain redeploy). See ingredients.py.
+
+INGREDIENTS_DDL = """
+    CREATE TABLE ingredients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        aliases TEXT NOT NULL DEFAULT '[]',
+        fdc_id INTEGER,
+        food_type TEXT,
+        store_section TEXT NOT NULL
+    )"""
+
+
+async def _migrate_ingredients() -> None:
+    """One-time move from free-text ingredient names to the canonical list; runs at startup while
+    the `ingredients` table doesn't exist yet. Snapshots the database to
+    dinner.db.pre-ingredients.bak first, and does everything in one transaction, so a failure
+    leaves the database as it was (and the app refuses to start rather than run half-migrated)."""
+    async with get_db() as db:
+        if await (await db.execute("SELECT 1 FROM sqlite_master WHERE name = 'ingredients'")).fetchone():
+            return
+        has_recipes = (await (await db.execute("SELECT COUNT(*) FROM recipes")).fetchone())[0] > 0
+    if has_recipes:
+        src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(DB_PATH.with_name("dinner.db.pre-ingredients.bak"))
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+
+    async with get_db() as db:
+        await db.execute("BEGIN")
+        await db.execute(INGREDIENTS_DDL)
+        await db.executemany(
+            "INSERT INTO ingredients (name, aliases, fdc_id, food_type, store_section) VALUES (?, ?, ?, ?, ?)",
+            [(r["name"], json.dumps(r["aliases"]), r["fdc_id"], r["food_type"], r["store_section"])
+             for r in load_seed()],
+        )
+        keys = await _ingredient_keys(db)
+        names = await _ingredient_names(db)
+        rename: dict[str, str] = {}  # old name key → canonical name, for the check-off state
+        created = 0
+        for row in await (await db.execute("SELECT id, ingredients FROM recipes")).fetchall():
+            rows = []
+            for ing in json.loads(row["ingredients"]):
+                key = ingredient_key(ing.get("name", ""))
+                if not key:
+                    continue
+                if key not in keys:
+                    log.warning("ingredients migration: %r isn't in the seed list; added as our own", key)
+                    created += 1
+                ingredient_id = await _resolve_one(db, key, keys)
+                names.setdefault(ingredient_id, key)
+                rename[key] = names[ingredient_id]
+                rows.append({"qty": ing.get("qty", ""), "unit": ing.get("unit", ""), "name": names[ingredient_id],
+                             "ingredient_id": ingredient_id, "optional": ing.get("optional", False)})
+            await db.execute("UPDATE recipes SET ingredients = ? WHERE id = ?", (json.dumps(rows), row["id"]))
+        state = await (await db.execute("SELECT week_start, item_key, status FROM shopping_item_state")).fetchall()
+        await db.execute("DELETE FROM shopping_item_state")
+        await db.executemany(
+            "INSERT INTO shopping_item_state (week_start, item_key, status) VALUES (?, ?, ?)",
+            rekey_state([tuple(r) for r in state], rename),
+        )
+        await db.commit()
+    if has_recipes:
+        log.warning("ingredients migration done: %d recipe names mapped, %d added as our own", len(rename), created)
+
+
+async def _ingredient_names(db: aiosqlite.Connection) -> dict[int, str]:
+    return {row["id"]: row["name"] for row in await (await db.execute("SELECT id, name FROM ingredients")).fetchall()}
+
+
+async def _ingredient_keys(db: aiosqlite.Connection) -> dict[str, int]:
+    rows = await (await db.execute("SELECT id, name, aliases FROM ingredients")).fetchall()
+    return lookup([dict(r) for r in rows])
+
+
+async def _resolve_one(db: aiosqlite.Connection, key: str, keys: dict[str, int]) -> int:
+    """Ingredient id for a name's matching key (names, then aliases). A new name becomes our own
+    ingredient (no fdc_id, section Other) and joins `keys`."""
+    if key not in keys:
+        cursor = await db.execute("INSERT INTO ingredients (name, store_section) VALUES (?, ?)", (key, OTHER_SECTION))
+        keys[key] = cursor.lastrowid
+    return keys[key]
+
+
+async def _resolve(db: aiosqlite.Connection, ingredients: list[dict]) -> str:
+    """Typed recipe ingredient rows → stored JSON, names resolved to ingredients. Blank names are dropped."""
+    keys = await _ingredient_keys(db)
+    names = await _ingredient_names(db)
+    rows = []
+    for ing in ingredients:
+        key = ingredient_key(ing["name"])
+        if key:
+            ingredient_id = await _resolve_one(db, key, keys)
+            rows.append({"qty": ing["qty"], "unit": ing["unit"], "name": names.get(ingredient_id, key),
+                         "ingredient_id": ingredient_id, "optional": ing.get("optional", False)})
+    return json.dumps(rows)
+
+
+async def get_ingredients() -> list[dict]:
+    async with get_db() as db:
+        cursor = await db.execute("SELECT * FROM ingredients ORDER BY name")
+        return [dict(row) | {"aliases": json.loads(row["aliases"])} for row in await cursor.fetchall()]
 
 
 async def _category_id(db: aiosqlite.Connection, name: str) -> int:
@@ -145,9 +259,15 @@ async def _seed_registry(db: aiosqlite.Connection) -> None:
     )
 
 
-def _row_to_recipe(row: aiosqlite.Row) -> dict:
+def _row_to_recipe(row: aiosqlite.Row, names: dict[int, str]) -> dict:
     d = dict(row)
-    d["ingredients"] = json.loads(d["ingredients"])
+    # A row without an id was saved by the pre-migration code (only after a rollback); it shows its
+    # stored name and gets an id the next time the recipe is saved.
+    d["ingredients"] = [
+        {"qty": i["qty"], "unit": i["unit"], "name": names.get(i.get("ingredient_id"), i.get("name", "")),
+         "optional": i.get("optional", False), "ingredient_id": i.get("ingredient_id")}
+        for i in json.loads(d["ingredients"])
+    ]
     d["steps"] = json.loads(d["steps"])
     d["tags"] = json.loads(d["tags"])
     return d
@@ -159,7 +279,7 @@ async def create_recipe(
     async with get_db() as db:
         cursor = await db.execute(
             "INSERT INTO recipes (name, servings, ingredients, steps, tags) VALUES (?, ?, ?, ?, ?)",
-            (name, servings, json.dumps(ingredients), json.dumps(steps), json.dumps(tags)),
+            (name, servings, await _resolve(db, ingredients), json.dumps(steps), json.dumps(tags)),
         )
         await db.commit()
         return cursor.lastrowid
@@ -167,15 +287,16 @@ async def create_recipe(
 
 async def get_recipes() -> list[dict]:
     async with get_db() as db:
+        names = await _ingredient_names(db)
         cursor = await db.execute("SELECT * FROM recipes ORDER BY name")
-        return [_row_to_recipe(row) for row in await cursor.fetchall()]
+        return [_row_to_recipe(row, names) for row in await cursor.fetchall()]
 
 
 async def get_recipe(recipe_id: int) -> dict | None:
     async with get_db() as db:
         cursor = await db.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,))
         row = await cursor.fetchone()
-        return _row_to_recipe(row) if row else None
+        return _row_to_recipe(row, await _ingredient_names(db)) if row else None
 
 
 async def update_recipe(
@@ -184,7 +305,7 @@ async def update_recipe(
     async with get_db() as db:
         await db.execute(
             "UPDATE recipes SET name = ?, servings = ?, ingredients = ?, steps = ?, tags = ? WHERE id = ?",
-            (name, servings, json.dumps(ingredients), json.dumps(steps), json.dumps(tags), recipe_id),
+            (name, servings, await _resolve(db, ingredients), json.dumps(steps), json.dumps(tags), recipe_id),
         )
         await db.commit()
 
@@ -196,15 +317,9 @@ async def delete_recipe(recipe_id: int) -> None:
 
 
 async def suggest_ingredients(prefix: str) -> list[str]:
-    """Distinct ingredient names seen across all recipes, prefix-matched.
-
-    Recipe counts stay small for a single user, so scanning everything in
-    Python beats maintaining a separate normalized ingredients table.
-    """
-    recipes = await get_recipes()
-    names = {ing["name"] for r in recipes for ing in r["ingredients"]}
-    prefix = prefix.lower()
-    return sorted(n for n in names if n.lower().startswith(prefix))
+    """Canonical ingredient names, prefix-matched (aliases aren't offered; they resolve on save)."""
+    prefix = ingredient_key(prefix)
+    return [i["name"] for i in await get_ingredients() if i["name"].startswith(prefix)]
 
 
 async def suggest_tags(prefix: str) -> list[dict]:

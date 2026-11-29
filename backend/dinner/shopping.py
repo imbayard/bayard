@@ -55,7 +55,7 @@ def build(slots: list[dict], recipes: list[dict]) -> dict:
             key = item_key(ing["name"], ing["unit"])
             item = items.setdefault(key, {
                 "key": key, "name": ing["name"].strip(), "unit": ing["unit"].strip(),
-                "optional": True, "sources": {},
+                "ingredient_id": ing.get("ingredient_id"), "optional": True, "sources": {},
             })
             source = item["sources"].setdefault(recipe["name"], {"total": Fraction(0), "texts": []})
             qty = parse_qty(ing["qty"])

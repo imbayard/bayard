@@ -1,0 +1,54 @@
+name,aliases,fdc_id,fdc_description,food_type,store_section,review
+avocado,,171705,"Avocados, raw, all commercial varieties",Fruits and Fruit Juices,Produce,
+bell pepper,pepper,170108,"Peppers, sweet, red, raw",Vegetables and Vegetable Products,Produce,"'Pepper' is always a whole count (1-3), so bell pepper. Red picked; color doesn't matter for macros"
+celery,,2346405,"Celery, raw",Vegetables and Vegetable Products,Produce,
+cucumber,,2346406,"Cucumber, with peel, raw",Vegetables and Vegetable Products,Produce,
+minced garlic,,1104647,"Garlic, raw",Vegetables and Vegetable Products,Produce,Jarred minced garlic. Shares the FDC entry with fresh garlic if that's ever added
+romaine lettuce,,2346389,"Lettuce, romaine, green, raw",Vegetables and Vegetable Products,Produce,
+sweet potato,,168482,"Sweet potato, raw, unprepared",Vegetables and Vegetable Products,Produce,
+tomato,,170457,"Tomatoes, red, ripe, raw, year round average",Vegetables and Vegetable Products,Produce,
+yellow squash,,2685569,"Squash, summer, yellow, includes skin, raw",Vegetables and Vegetable Products,Produce,
+zucchini,,169291,"Squash, summer, zucchini, includes skin, raw",Vegetables and Vegetable Products,Produce,
+asian salad kit,,,,Vegetables and Vegetable Products,Produce,Own item (no FDC entry)
+"celery, carrots & onions pack","celery, carrots, onions pack",,,Vegetables and Vegetable Products,Produce,Own item (no FDC entry)
+chicken breast,chicken,171077,"Chicken, broiler or fryers, breast, skinless, boneless, meat only, raw",Poultry Products,Meat & Poultry,
+ground chicken,,171116,"Chicken, ground, raw",Poultry Products,Meat & Poultry,
+ground beef,,2514743,"Beef, ground, 90% lean meat / 10% fat, raw",Beef Products,Meat & Poultry,
+chicken sausage,,173880,"Sausage, chicken or turkey, Italian style, lower sodium",Sausages and Luncheon Meats,Meat & Poultry,Closest generic match
+chicken meatballs,,,,Poultry Products,Meat & Poultry,"Own item (no FDC entry). Precooked, from the meat case"
+rotisserie chicken,,171518,"Chicken, broilers or fryers, rotisserie, original seasoning, breast, meat only, cooked",Poultry Products,Deli,
+pepperoni,,2759006,"Pepperoni, beef and pork, sliced",Sausages and Luncheon Meats,Deli,
+butter,,173410,"Butter, salted",Dairy and Egg Products,Dairy & Eggs,
+cottage cheese,,328841,"Cheese, cottage, lowfat, 2% milkfat",Dairy and Egg Products,Dairy & Eggs,
+feta cheese,,2259796,"Cheese, feta, whole milk, crumbled",Dairy and Egg Products,Dairy & Eggs,
+mozzarella,,329370,"Cheese, mozzarella, low moisture, part-skim",Dairy and Egg Products,Dairy & Eggs,
+shredded mexican cheese,shredded cheese,171288,"Cheese, Mexican blend",Dairy and Egg Products,Dairy & Eggs,
+tzatziki sauce,,,,Dairy and Egg Products,Dairy & Eggs,Own item (no FDC entry). Refrigerated
+pita bread,,174915,"Bread, pita, white, enriched",Baked Products,Bakery,
+flour tortilla,tortilla,2758996,"Tortilla, wheat flour, shelf stable",Baked Products,Bakery,
+pasta,,169736,"Pasta, dry, enriched",Cereal Grains and Pasta,Pasta & Grains,
+orzo,,169736,"Pasta, dry, enriched",Cereal Grains and Pasta,Pasta & Grains,"No orzo entry. It's dry pasta, so it shares pasta's FDC id"
+jasmine rice,rice,168877,"Rice, white, long-grain, regular, raw, enriched",Cereal Grains and Pasta,Pasta & Grains,No jasmine entry in FDC; it's a white long-grain rice
+chicken broth,,174536,"Soup, chicken broth, ready-to-serve","Soups, Sauces, and Gravies",Canned & Jarred,
+fire roasted diced tomatoes,,333281,"Tomatoes, canned, red, ripe, diced",Vegetables and Vegetable Products,Canned & Jarred,No fire-roasted entry; plain diced is the same food
+pasta sauce,,332282,"Sauce, pasta, spaghetti/marinara, ready-to-serve","Soups, Sauces, and Gravies",Canned & Jarred,
+pickles,,324653,"Pickles, cucumber, dill or kosher dill",Vegetables and Vegetable Products,Canned & Jarred,
+salsa,,324038,"Sauce, salsa, ready-to-serve","Soups, Sauces, and Gravies",Canned & Jarred,
+hoisin sauce,,172886,"Sauce, hoisin, ready-to-serve","Soups, Sauces, and Gravies",Sauces & Condiments,
+hot sauce,,174527,"Sauce, ready-to-serve, pepper or hot","Soups, Sauces, and Gravies",Sauces & Condiments,
+italian dressing,,2758987,"Salad dressing, Italian dressing, commercial, regular",Fats and Oils,Sauces & Condiments,
+soy sauce,,174277,Soy sauce made from soy and wheat (shoyu),Legumes and Legume Products,Sauces & Condiments,
+sriracha mayo,,,,Fats and Oils,Sauces & Condiments,Own item (no FDC entry)
+dressing,,,,Fats and Oils,Sauces & Condiments,Intentionally open: changes week to week
+black pepper,,170931,"Spices, pepper, black",Spices and Herbs,Spices,
+oregano,,171328,"Spices, oregano, dried",Spices and Herbs,Spices,
+sage,,170935,"Spices, sage, ground",Spices and Herbs,Spices,
+salt,,321505,"Salt, table, iodized",Spices and Herbs,Spices,
+turmeric,tumeric,172231,"Spices, turmeric, ground",Spices and Herbs,Spices,Fixes the 'tumeric' typo
+everything but the bagel seasoning,,,,Spices and Herbs,Spices,Own item (no FDC entry)
+cashews,,2515374,"Nuts, cashew nuts, raw",Nut and Seed Products,Snacks & Nuts,
+tortilla chips,,173143,"Tortilla chips, yellow, plain, salted",Snacks,Snacks & Nuts,
+edamame,,168410,"Edamame, frozen, unprepared",Vegetables and Vegetable Products,Frozen,
+frozen bell peppers,frozen peppers,168547,"Peppers, sweet, red, frozen, chopped, unprepared",Vegetables and Vegetable Products,Frozen,
+frozen corn,,168398,"Corn, sweet, yellow, frozen, kernels cut off cob, unprepared",Vegetables and Vegetable Products,Frozen,
+frozen gnocchi,,,,Cereal Grains and Pasta,Frozen,Own item (no FDC entry)

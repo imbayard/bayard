@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import planner, shopping, store
+from .ingredients import STORE_SECTIONS
 from .tags import normalize_tags
 
 router = APIRouter(prefix="/dinner")
@@ -293,20 +294,31 @@ async def get_plan(plan_id: int):
 @router.get("/shopping-list")
 async def shopping_list(week: datetime.date):
     """The week's latest saved plan, dumped into a list, staples appended, with check-off state merged in.
+    Recipe lines carry their ingredient's store section and food type; `sections` is the store's
+    walk order for the "By aisle" view.
 
     No saved plan → no list at all, staples included: the list is rebuilt from the plan.
     """
     plans = await store.get_plans(week.isoformat())
     if not plans:
-        return {"plan_id": None, "recipes": [], "items": []}
+        return {"plan_id": None, "recipes": [], "items": [], "sections": STORE_SECTIONS}
     plan = await store.get_plan(plans[0]["id"])
     state = await store.get_shopping_state(week.isoformat())
     built = shopping.build(plan["slots"], await store.get_recipes())
+    by_id = {i["id"]: i for i in await store.get_ingredients()}
     items = built["items"] + shopping.staples_section(await store.get_staples())
     return {
         "plan_id": plan["id"],
         "recipes": built["recipes"],
-        "items": [i | {"status": state.get(i["key"])} for i in items],
+        "items": [
+            i | {
+                "status": state.get(i["key"]),
+                "store_section": by_id[i["ingredient_id"]]["store_section"] if i.get("ingredient_id") in by_id else None,
+                "food_type": by_id[i["ingredient_id"]]["food_type"] if i.get("ingredient_id") in by_id else None,
+            }
+            for i in items
+        ],
+        "sections": STORE_SECTIONS,
     }
 
 

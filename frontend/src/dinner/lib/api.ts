@@ -5,6 +5,7 @@ export interface Ingredient {
   unit: string
   name: string
   optional?: boolean
+  ingredient_id?: number // set on recipes read back; saving goes by name (or alias)
 }
 
 export interface Recipe {
@@ -218,10 +219,15 @@ export interface ShoppingItem {
   sources: { recipe: string; qty: string }[] // this line's share per recipe; empty for staples
   staple?: boolean // from the staples list: never scaled or merged with recipe lines
   status: ShoppingStatus
+  store_section: string | null // canonical ingredient's aisle; null for staples
+  food_type: string | null // FDC food category; null for staples and new own ingredients
 }
 
 export function fetchShoppingList(week: string) {
-  return request<{ plan_id: number | null; recipes: string[]; items: ShoppingItem[] }>(`/dinner/shopping-list?week=${week}`)
+  // `sections`: the store's walk order, which the By aisle view follows.
+  return request<{ plan_id: number | null; recipes: string[]; items: ShoppingItem[]; sections: string[] }>(
+    `/dinner/shopping-list?week=${week}`,
+  )
 }
 
 export function setShoppingStatus(week: string, key: string, status: ShoppingStatus) {
